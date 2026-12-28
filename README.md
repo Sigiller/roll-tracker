@@ -34,6 +34,11 @@ With Dice So Nice, a roll is recorded once its animation has finished, so the wi
 
 ## Changelog
 
+### 3.0.1
+
+- A roll is recorded once when its author is signed in from several clients (two tabs or browsers): only the client that made the roll records it. Before, every client recorded it, which also announced a false streak of the same number.
+- A player's streak is announced once when the active GM is signed in from several clients.
+
 ### 3.0.0
 
 - Rewritten in TypeScript, with React and styled-components for the window, the player list button and the chat cards.

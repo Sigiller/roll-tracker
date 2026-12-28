@@ -7,20 +7,17 @@ import { isLinkedToActor } from "../types/system-flags.js";
 import type { D20Value, StreakState } from "../types/tracker.js";
 import { getD20Results, type RollLike } from "./d20.js";
 import { isRollCounted, type SystemRestriction } from "./eligibility.js";
+import { createClientId, markOrigin, readOrigin, recordsOnThisClient } from "./origin.js";
 import { KeyedQueue } from "./queue.js";
 import { recordRolls } from "./record.js";
+import { StreakRelay } from "./streak-relay.js";
 import { clearTrackerFlags, readTrackerFlags, writeTrackerFlags } from "./user-flags.js";
 
-/** Socket message from a player asking the active GM to post their streak announcement. */
-export interface StreakSocketRequest {
-  type: "streak";
-  /** The player who is on the streak; must be the user who sent the request. */
-  userId: string;
-  /** The streak's rolls, oldest first. */
-  numbers: D20Value[];
-  /** Whether to whisper the announcement to the GMs instead of posting it publicly. */
-  whisper: boolean;
-}
+/** This client's id, which tells it apart from the same user's other clients. */
+const CLIENT_ID = createClientId();
+
+/** Gets a player's streak announcement to one GM client, which posts it. */
+const relay = new StreakRelay(CLIENT_ID, (message) => game.socket?.emit(SOCKET_NAME, message));
 
 const queue = new KeyedQueue<string>((error) => console.error(`${MODULE_ID} | Failed to record a roll`, error));
 
@@ -60,14 +57,34 @@ function systemRestriction(message: ChatMessage.Implementation): SystemRestricti
 }
 
 /**
+ * Mark a chat message this client is about to create as its own. Runs inside the `preCreateChatMessage`
+ * hook, which only the creating client calls; the options reach every client with the created message.
+ */
+export function onPreCreateChatMessage(options: object): void {
+  markOrigin(options, CLIENT_ID);
+}
+
+/**
  * Capture a new chat message's d20 rolls, if they count, and queue them for recording. Runs synchronously
  * inside the `createChatMessage` hook, so rolls are queued in the order their messages were created.
  *
- * Only the author's client records the roll: a user can't edit another user's flags.
+ * Exactly one client records a roll: the author's client that created the message (see
+ * {@link recordsOnThisClient}).
+ *
+ * @param options The creation options, as the hook received them.
+ * @param creatorId The user whose client created the message (the hook's `userId`).
  */
-export function onCreateChatMessage(message: ChatMessage.Implementation): void {
+export function onCreateChatMessage(message: ChatMessage.Implementation, options: object, creatorId: string): void {
   const author = message.author;
-  if (!author || author.id !== game.userId || !message.isRoll) return;
+  if (!author || !message.isRoll) return;
+  const recordsHere = recordsOnThisClient({
+    authorId: author.id,
+    userId: game.userId,
+    creatorId,
+    originClientId: readOrigin(options),
+    clientId: CLIENT_ID,
+  });
+  if (!recordsHere) return;
 
   const numbers = getD20Results(message.rolls as readonly RollLike[]);
   const isBlind = Boolean(message.blind);
@@ -124,7 +141,7 @@ function gmIds(): string[] {
   return (game.users?.filter((u) => u.isGM).map((u) => u.id) ?? []).filter((id): id is string => Boolean(id));
 }
 
-/** Post a streak announcement. Players can't whisper as the module, so they ask the active GM to do it. */
+/** Post a streak announcement. A player can't post it unseen, so their client asks a GM client to do it. */
 function announceStreak(user: User.Implementation, streak: StreakState): void {
   const behaviour = getSetting.streakBehaviour();
   if (behaviour === "disable") return;
@@ -134,8 +151,7 @@ function announceStreak(user: User.Implementation, streak: StreakState): void {
     void postStreak(user, streak.numbers, whisper);
     return;
   }
-  const request: StreakSocketRequest = { type: "streak", userId: user.id ?? "", numbers: streak.numbers, whisper };
-  game.socket?.emit(SOCKET_NAME, request);
+  relay.request({ userId: user.id ?? "", numbers: streak.numbers, whisper });
 }
 
 async function postStreak(user: User.Implementation, numbers: readonly D20Value[], whisper: boolean): Promise<void> {
@@ -146,25 +162,19 @@ async function postStreak(user: User.Implementation, numbers: readonly D20Value[
   });
 }
 
-function isStreakRequest(data: unknown): data is StreakSocketRequest {
-  if (typeof data !== "object" || data === null) return false;
-  const r = data as Partial<StreakSocketRequest>;
-  return (
-    r.type === "streak" &&
-    typeof r.userId === "string" &&
-    Array.isArray(r.numbers) &&
-    r.numbers.every((n) => Number.isInteger(n) && n >= 1 && n <= 20) &&
-    typeof r.whisper === "boolean"
-  );
-}
-
 /**
- * Handle a player's streak request on GM clients. Only the active GM posts it, so it appears once even
- * with several GMs connected; the content is built here from validated data.
+ * Handle a socket message of the streak announcement protocol (see {@link StreakRelay}). A player's request
+ * is posted by one client of the active GM, so it appears once even with several GMs connected or with the
+ * active GM signed in from several clients; the content is built here from validated data.
  */
 export function onSocketMessage(data: unknown, senderId: string): void {
-  if (!game.user?.isGM || game.users?.activeGM?.id !== game.user.id) return;
-  if (!isStreakRequest(data) || data.userId !== senderId) return;
-  const user = game.users.get(data.userId);
-  if (user) void postStreak(user, data.numbers, data.whisper);
+  const me = game.user;
+  const request = relay.receive(data, {
+    senderId,
+    senderIsGM: Boolean(game.users?.get(senderId)?.isGM),
+    canPost: Boolean(me?.isGM) && game.users?.activeGM?.id === me?.id,
+  });
+  if (!request) return;
+  const user = game.users?.get(request.userId);
+  if (user) void postStreak(user, request.numbers, request.whisper);
 }

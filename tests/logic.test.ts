@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { getD20Results, type RollLike } from "../src/tracker/d20.js";
 import { isRollCounted, type CountedRollCheck } from "../src/tracker/eligibility.js";
 import { toExportText } from "../src/tracker/export.js";
+import { createClientId, markOrigin, readOrigin, recordsOnThisClient, type RecorderCheck } from "../src/tracker/origin.js";
 import { keepLatest, recordRolls, shuffle, sortRolls } from "../src/tracker/record.js";
 import { calculateStats } from "../src/tracker/stats.js";
 import { advanceStreak } from "../src/tracker/streak.js";
@@ -49,6 +50,54 @@ describe("isRollCounted", () => {
   it("applies the system's restriction to rolls linked to an actor", () => {
     assert.equal(isRollCounted({ ...base, systemRestriction: { applies: true, linkedToActor: false } }), false);
     assert.equal(isRollCounted({ ...base, systemRestriction: { applies: true, linkedToActor: true } }), true);
+  });
+});
+
+describe("recordsOnThisClient", () => {
+  // The author's own client, which created the message
+  const base: RecorderCheck = { authorId: "me", userId: "me", creatorId: "me", originClientId: "tab-1", clientId: "tab-1" };
+  it("records on the author's client that created the message", () => assert.equal(recordsOnThisClient(base), true));
+  it("leaves the roll to the author's other client when that one created the message", () => {
+    assert.equal(recordsOnThisClient({ ...base, originClientId: "tab-2" }), false);
+  });
+  it("picks exactly one of the author's clients", () => {
+    const clients = ["tab-1", "tab-2", "tab-3"];
+    for (const originClientId of clients) {
+      const recorders = clients.filter((clientId) => recordsOnThisClient({ ...base, originClientId, clientId }));
+      assert.deepEqual(recorders, [originClientId]);
+    }
+  });
+  it("never records another user's roll, even one this client created in their name", () => {
+    assert.equal(recordsOnThisClient({ ...base, authorId: "other" }), false);
+    assert.equal(recordsOnThisClient({ ...base, authorId: "other", originClientId: "tab-2" }), false);
+    assert.equal(recordsOnThisClient({ ...base, authorId: undefined, userId: undefined }), false);
+    assert.equal(recordsOnThisClient({ ...base, authorId: null, userId: null }), false);
+  });
+  it("records a roll another user created in the author's name", () => {
+    assert.equal(recordsOnThisClient({ ...base, creatorId: "gm", originClientId: "gm-tab" }), true);
+    assert.equal(recordsOnThisClient({ ...base, creatorId: "gm", originClientId: undefined }), true);
+  });
+  it("records a roll whose creating client left no id", () => {
+    assert.equal(recordsOnThisClient({ ...base, originClientId: undefined }), true);
+  });
+});
+
+describe("creation origin", () => {
+  it("reads back the id the creating client wrote, next to the other options", () => {
+    const options = { render: true };
+    markOrigin(options, "tab-1");
+    assert.equal(readOrigin(options), "tab-1");
+    assert.deepEqual(options, { render: true, rollTrackerClient: "tab-1" });
+  });
+  it("reads nothing from unmarked options or a value that isn't an id", () => {
+    assert.equal(readOrigin({}), undefined);
+    assert.equal(readOrigin({ rollTrackerClient: 7 }), undefined);
+    assert.equal(readOrigin({ rollTrackerClient: null }), undefined);
+  });
+  it("gives every client its own id", () => {
+    const ids = new Set(Array.from({ length: 200 }, createClientId));
+    assert.equal(ids.size, 200);
+    for (const id of ids) assert.match(id, /^[0-9a-f]{24}$/);
   });
 });
 

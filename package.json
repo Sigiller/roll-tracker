@@ -1,6 +1,6 @@
 {
   "name": "roll-tracker",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "private": true,
   "description": "Mirrors the semver from module.json for tooling; Foundry loads module.json only.",
   "type": "module",

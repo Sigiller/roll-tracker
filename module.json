@@ -2,7 +2,7 @@
   "id": "roll-tracker",
   "title": "Roll Tracker",
   "description": "<p>Tracks the d20 rolls each user makes and shows their statistics: mean, median, mode, natural 1s and 20s, streaks, and a GM comparison card.</p>",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "authors": [
     {
       "name": "drexl93",
